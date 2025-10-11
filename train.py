@@ -17,6 +17,24 @@ import jax
 import jax.numpy as jnp
 import network as net
 
+def _pick_accelerator():
+    for platform in ("gpu", "cuda", "rocm"):
+        try:
+            devs = jax.devices(platform)
+            if devs:
+                return devs[0]
+        except Exception:
+            pass
+    try:
+        return next(d for d in jax.devices() if d.platform in ("gpu", "cuda", "rocm"))
+    except Exception:
+        return None
+
+_GPU = _pick_accelerator()
+
+def _to_device(x):
+    return jax.device_put(x, device=_GPU) if _GPU is not None else x
+
 
 def _find_idx_files(split: str, root: str) -> Tuple[Path, Path]:
     split = split.lower()
@@ -96,14 +114,16 @@ def load_split(root: str, split: str, limit: Optional[int] = None) -> Tuple[jnp.
 
     images = jnp.asarray(images_np, dtype=jnp.float32)
     labels = jnp.asarray(labels_np, dtype=jnp.int32)
+    images = _to_device(images)
+    labels = _to_device(labels)
     return images, labels
 
 
 def to_jax_params(pickle_params: List[Dict[str, Any]]) -> List[Dict[str, jnp.ndarray]]:
     out: List[Dict[str, jnp.ndarray]] = []
     for layer in pickle_params:
-        W = jnp.asarray(layer["weights"], dtype=jnp.float32)
-        b = jnp.asarray(layer["biases"], dtype=jnp.float32)
+        W = _to_device(jnp.asarray(layer["weights"], dtype=jnp.float32))
+        b = _to_device(jnp.asarray(layer["biases"], dtype=jnp.float32))
         out.append({"weights": W, "biases": b})
     return out
 
@@ -145,6 +165,8 @@ def init_params(layer_sizes: Sequence[int], seed: int = 0) -> List[Dict[str, jnp
         key, kW = jax.random.split(key)
         W = glorot_uniform(kW, int(in_dim), int(out_dim))
         b = jnp.zeros((int(out_dim),), dtype=jnp.float32)
+        W = _to_device(W)
+        b = _to_device(b)
         params.append({"weights": W, "biases": b})
     return params
 
@@ -217,6 +239,7 @@ def train_full_batch(
         params = init_params(layer_sizes, seed=seed)
 
     lr32 = jnp.float32(lr)
+    lr32 = _to_device(lr32)
 
     _ = eval_metrics.lower(params, X_train, y_train).compile()
     _ = eval_metrics.lower(params, X_test,  y_test ).compile()
